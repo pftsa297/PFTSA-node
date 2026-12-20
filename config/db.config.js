@@ -167,6 +167,12 @@ function describeConnectionError(code) {
   return descriptions[code] || 'SQL Server connection failed';
 }
 
+function logDatabaseError(context, error) {
+  const code = getDriverErrorCode(error);
+  const detail = code ? ` (${code})` : '';
+  console.error(`${context}: ${describeConnectionError(code)}${detail}.`);
+}
+
 async function authenticateWithRetry(sequelize, label, connectionConfig) {
   if (net.isIP(connectionConfig.server) && !connectionConfig.serverName) {
     const message =
@@ -279,5 +285,6 @@ module.exports = {
   sequelize_cms,
   connectDB_web,
   sequelize_web,
-  buildBaseConfig
+  buildBaseConfig,
+  logDatabaseError
 };
