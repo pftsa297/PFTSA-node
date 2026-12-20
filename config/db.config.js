@@ -86,12 +86,6 @@ function buildBaseConfig(database, env = process.env) {
   const isIpAddress = net.isIP(server) !== 0;
   const serverName = configuredTlsServerName || (isIpAddress ? undefined : server);
 
-  if (isIpAddress && !serverName) {
-    throw new Error(
-      'DB_TLS_SERVERNAME must be set to the DNS hostname on the SQL Server certificate when DB_HOST is an IP address.'
-    );
-  }
-
   if (serverName && !isDnsHostname(serverName)) {
     throw new Error('DB_TLS_SERVERNAME must be a valid DNS hostname.');
   }
@@ -173,7 +167,14 @@ function describeConnectionError(code) {
   return descriptions[code] || 'SQL Server connection failed';
 }
 
-async function authenticateWithRetry(sequelize, label) {
+async function authenticateWithRetry(sequelize, label, connectionConfig) {
+  if (net.isIP(connectionConfig.server) && !connectionConfig.serverName) {
+    const message =
+      'DB_HOST is an IP address; set DB_HOST to the SQL Server DNS name or configure DB_TLS_SERVERNAME to the DNS name on its certificate.';
+    console.error(`${label} SQL Server connection unavailable: ${message}`);
+    throw new Error(message);
+  }
+
   const maxAttempts = parsePositiveInteger(process.env, 'DB_CONNECT_ATTEMPTS', 3);
   let lastError;
 
@@ -200,33 +201,76 @@ async function authenticateWithRetry(sequelize, label) {
   throw lastError;
 }
 
-const primaryDatabase = requireEnvValue(
-  process.env,
-  'DB_NAME',
-  'DB_DATABASE'
-);
-const cmsDatabase = requireEnvValue(
-  process.env,
-  'DB_NAME_CMS',
-  'DB_DATABASE_CMS'
-);
-const webDatabase = requireEnvValue(
-  process.env,
-  'DB_NAME_WEB',
-  'DB_DATABASE_WEB'
-);
+function createUnavailableDatabase(error) {
+  return {
+    authenticate: () => Promise.reject(error),
+    query: () => Promise.reject(error),
+    transaction: () => Promise.reject(error)
+  };
+}
 
-const baseConfig = buildBaseConfig(primaryDatabase);
-const sequelize = new Sequelize(baseConfig);
-const sequelize_cms = new Sequelize({ ...baseConfig, database: cmsDatabase });
-const sequelize_web = new Sequelize({ ...baseConfig, database: webDatabase });
+function getSafeConfigurationError(error) {
+  const message = error?.message || '';
+  const safePatterns = [
+    /^Missing required environment variable [A-Z0-9_]+(?: or [A-Z0-9_]+)?\.$/,
+    /^[A-Z0-9_]+ must be (?:either "true" or "false"|a positive integer|true for SQL Server connections|false in production)\.$/,
+    /^DB_TLS_SERVERNAME must be a valid DNS hostname\.$/
+  ];
+
+  const safeMessage = safePatterns.find((pattern) => pattern.test(message))
+    ? message
+    : 'SQL Server connection configuration is invalid.';
+  return new Error(safeMessage);
+}
+
+let baseConfig;
+let sequelize;
+let sequelize_cms;
+let sequelize_web;
+let configurationError;
+
+try {
+  const primaryDatabase = requireEnvValue(
+    process.env,
+    'DB_NAME',
+    'DB_DATABASE'
+  );
+  const cmsDatabase = requireEnvValue(
+    process.env,
+    'DB_NAME_CMS',
+    'DB_DATABASE_CMS'
+  );
+  const webDatabase = requireEnvValue(
+    process.env,
+    'DB_NAME_WEB',
+    'DB_DATABASE_WEB'
+  );
+
+  baseConfig = buildBaseConfig(primaryDatabase);
+  sequelize = new Sequelize(baseConfig);
+  sequelize_cms = new Sequelize({ ...baseConfig, database: cmsDatabase });
+  sequelize_web = new Sequelize({ ...baseConfig, database: webDatabase });
+} catch (error) {
+  configurationError = getSafeConfigurationError(error);
+  console.error(`SQL Server database unavailable: ${configurationError.message}`);
+  sequelize = createUnavailableDatabase(configurationError);
+  sequelize_cms = createUnavailableDatabase(configurationError);
+  sequelize_web = createUnavailableDatabase(configurationError);
+}
 
 const connectDB = async () => {
-  await authenticateWithRetry(sequelize, 'Primary');
+  if (configurationError) throw configurationError;
+  await authenticateWithRetry(sequelize, 'Primary', baseConfig);
 };
 
-const connectDB_cms = () => authenticateWithRetry(sequelize_cms, 'CMS');
-const connectDB_web = () => authenticateWithRetry(sequelize_web, 'Web');
+const connectDB_cms = () => {
+  if (configurationError) return Promise.reject(configurationError);
+  return authenticateWithRetry(sequelize_cms, 'CMS', baseConfig);
+};
+const connectDB_web = () => {
+  if (configurationError) return Promise.reject(configurationError);
+  return authenticateWithRetry(sequelize_web, 'Web', baseConfig);
+};
 
 module.exports = {
   sequelize,
