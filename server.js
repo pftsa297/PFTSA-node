@@ -5,6 +5,8 @@ const {
   connectDB_web
 } = require('./config/db.config');
 const cors = require('cors');
+const swaggerUi = require('swagger-ui-express');
+const openapi = require('./openapi');
 
 const app = express();
 
@@ -12,6 +14,10 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+// API documentation
+app.get('/api-docs.json', (req, res) => res.json(openapi));
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapi, { explorer: true }));
 
 // Connect to database
 connectDB();
