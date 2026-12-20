@@ -5,7 +5,8 @@ const nodemailer = require('nodemailer');
 const {
   sequelize,
   sequelize_cms,
-  sequelize_web
+  sequelize_web,
+  logDatabaseError
 } = require('../config/db.config');
 const { QueryTypes } = require('@sequelize/core');
 
@@ -16,10 +17,7 @@ const transporter = nodemailer.createTransport({
   secure: true, // Use SSL
   auth: {
     user: 'apikey',
-    pass: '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'
-  },
-  tls: {
-    rejectUnauthorized: false // Accept self-signed certificates
+    pass: process.env.SENDGRID_API_KEY
   }
 });
 
@@ -174,12 +172,10 @@ router.post('/login', async (req, res) => {
         message: 'Invalid credentials'
       });
     } catch (dbError) {
-      console.error('Database error:', dbError);
-      return res.status(500).json({
+      logDatabaseError('Login database query', dbError);
+      return res.status(503).json({
         success: false,
-        message: 'Database error',
-        error: dbError.message,
-        code: dbError.code
+        message: 'Database temporarily unavailable'
       });
     }
   } catch (error) {
